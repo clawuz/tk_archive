@@ -97,6 +97,25 @@ async function thumbDataUri(pngPath) {
   return `data:image/png;base64,${fs.readFileSync(pngPath).toString('base64')}`;
 }
 
+// Quick Look yeni Nikon RAW'larını (ZR) açamıyor → NEF'in içine gömülü JPEG önizleme çıkarılıp onun üstünden gidilir.
+const RAW_EXTENSIONS = new Set(['nef']);
+const RAW_PREVIEW = path.join(__dirname, '../tk-ai-engine/sprint3/raw_preview.py');
+// RAW'ın yanında aynı adlı JPG varsa görsel işi JPG üzerinden yürür; RAW sadece ad+klasörle aranır.
+function hasJpegTwin(filePath) {
+  const stem = filePath.slice(0, -path.extname(filePath).length);
+  return ['.JPG', '.jpg', '.JPEG', '.jpeg'].some((x) => fs.existsSync(stem + x));
+}
+async function rawPreview(filePath, id) {
+  const out = path.join(os.tmpdir(), `enrich-raw-${id}.jpg`);
+  try {
+    await execFilePromise(PY, [RAW_PREVIEW, filePath, out], { timeout: 120000 });
+    return out;
+  } catch (e) {
+    fs.rmSync(out, { force: true });
+    return null;
+  }
+}
+
 function cleanTmp(tmpTag, size) {
   fs.rmSync(path.join(os.tmpdir(), `enrich-${tmpTag}-${size}`), { recursive: true, force: true });
 }
@@ -126,8 +145,10 @@ async function enrichOne(doc) {
     } else {
       update.enrichStatus = 'no_frames';
     }
-  } else if (THUMBNAIL_EXTENSIONS.has(ext)) {
-    const small = await qlThumb(p, 240, id);
+  } else if (THUMBNAIL_EXTENSIONS.has(ext) || (RAW_EXTENSIONS.has(ext) && !hasJpegTwin(p))) {
+    const raw = RAW_EXTENSIONS.has(ext) ? await rawPreview(p, id) : null;
+    const src = raw || p;
+    const small = await qlThumb(src, 240, id);
     if (small) {
       const dataUri = await thumbDataUri(small);
       cleanTmp(id, 240);
@@ -143,7 +164,7 @@ async function enrichOne(doc) {
       try {
         const [exists] = await bucket.file(objectName).exists();
         if (!exists) {
-          const big = await qlThumb(p, 1600, id);
+          const big = await qlThumb(src, 1600, id);
           if (big) await bucket.upload(big, { destination: objectName, metadata: { contentType: 'image/png' } });
           cleanTmp(id, 1600);
         }
@@ -151,6 +172,7 @@ async function enrichOne(doc) {
         cleanTmp(id, 1600);
       }
     }
+    if (raw) fs.rmSync(raw, { force: true });
   } else {
     update.enrichStatus = 'no_visual'; // ses/proje/font/zip: sadece ad+klasörle aranır
   }
