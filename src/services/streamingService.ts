@@ -1,7 +1,5 @@
 import { DAMFile } from '../types/dam';
 
-const SUPPORTED_VIDEO_FORMATS = ['video/mp4', 'video/quicktime', 'video/x-matroska'];
-
 // Public Cloud Storage bucket scanner.cjs uploads local videos to, keyed by
 // `{fileId}.{extension}` — a fixed convention, so the playback URL is
 // computed here rather than read from a stored Firestore field. Only local
@@ -11,17 +9,19 @@ const SUPPORTED_VIDEO_FORMATS = ['video/mp4', 'video/quicktime', 'video/x-matros
 // bandwidth and storage for no benefit).
 const VIDEO_BUCKET = 'tk-archive-cd9d0-videos';
 
-// Same bucket videos use, under a previews/ prefix — scanner.cjs uploads a
-// 1600px render here for local raster images (image/*), keyed by
-// `{fileId}.png`, same deterministic-URL convention as video. The small
-// (240px) thumbnail stored inline in Firestore stays the grid tile's
-// source — this is only for the full-screen lightbox, which looked
-// blurry/cropped stretching that small thumbnail up to fill the screen.
-// Not every image has one yet (only scanned/backfilled after this was
-// added) — callers must fall back to file.thumbnailUrl on load error.
+// Same bucket videos use, under a previews/ prefix — a 1600px render of local
+// raster images (image/*) for the full-screen lightbox. New ones are WebP
+// (`previews/{fileId}.webp`, see lib/mediaStorage.cjs); older ones are still
+// `previews/{fileId}.png` until convertImagePreviewsToWebp.cjs has run. The
+// lightbox tries the URLs in order and ends at file.thumbnailUrl on error.
+export function getImagePreviewUrls(file: DAMFile): string[] {
+  if (file.source !== 'local' || !file.mimeType?.startsWith('image/')) return [];
+  const base = `https://storage.googleapis.com/${VIDEO_BUCKET}/previews/${file.fileId}`;
+  return [`${base}.webp`, `${base}.png`];
+}
+
 export function getImagePreviewUrl(file: DAMFile): string | null {
-  if (file.source !== 'local' || !file.mimeType?.startsWith('image/')) return null;
-  return `https://storage.googleapis.com/${VIDEO_BUCKET}/previews/${file.fileId}.png`;
+  return getImagePreviewUrls(file)[0] ?? null;
 }
 
 // enrich.cjs'in ürettiği 720p H.264 önizleme kopyası (orijinal 4K HEVC değil):
@@ -30,6 +30,20 @@ export function getImagePreviewUrl(file: DAMFile): string | null {
 export function getProxyUrl(file: DAMFile): string | null {
   if (!file.videoProxy) return null;
   return `https://storage.googleapis.com/${VIDEO_BUCKET}/proxies/${file.fileId}.mp4`;
+}
+
+// Local videos play ONLY from their 720p proxy (or a Drive-hosted preview).
+// The original file in the bucket (1-2 GB, 4K HEVC) is never streamed any
+// more: one view of it cost as much bucket egress as dozens of proxy views.
+// A local video without a proxy shows the "Oynatmak için yükle" button in
+// VideoPreview, which asks enrich.cjs to make the proxy.
+export function needsProxy(file: DAMFile): boolean {
+  return (
+    file.source === 'local' &&
+    !file.driveFileId &&
+    !file.videoProxy &&
+    !!file.mimeType?.startsWith('video/')
+  );
 }
 
 export function canStream(file: DAMFile): boolean {
@@ -43,7 +57,8 @@ export function canStream(file: DAMFile): boolean {
   // non-video Drive files (images, PDFs) that also carry a driveFileId
   // aren't treated as streamable video.
   if (file.driveFileId && file.mimeType?.startsWith('video/')) return true;
-  return SUPPORTED_VIDEO_FORMATS.includes(file.mimeType);
+  // No proxy and no Drive preview: nothing cheap to stream (see needsProxy).
+  return false;
 }
 
 export function getStreamUrl(file: DAMFile): string | null {
@@ -71,11 +86,8 @@ export function getStreamUrl(file: DAMFile): string | null {
   // populated for Drive files and would 404.
   if (file.source === 'drive') return null;
 
-  const proxy = getProxyUrl(file);
-  if (proxy) return proxy;
-
-  if (!file.extension) return null;
-  return `https://storage.googleapis.com/${VIDEO_BUCKET}/${file.fileId}.${file.extension.toLowerCase()}`;
+  // Proxy only — never the original `{fileId}.{ext}` object (see needsProxy).
+  return getProxyUrl(file);
 }
 
 export function getFileSize(bytes: number): string {

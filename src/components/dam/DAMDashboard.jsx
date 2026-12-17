@@ -11,7 +11,7 @@ const ScanTimeline = lazy(() => import('./ScanTimeline'))
 import HeroAnimation from './HeroAnimation'
 const UsersPanel = lazy(() => import('./UsersPanel'))
 import VideoPreview from './VideoPreview'
-import { getImagePreviewUrl } from '../../services/streamingService'
+import { getImagePreviewUrls } from '../../services/streamingService'
 import {
   getFavoriteIds,
   getRecentlyViewedIds,
@@ -540,9 +540,11 @@ function FilePreview({ file, onClose }) {
   // after this was added). Reset whenever the file changes, since this
   // component isn't remounted when selectedFile changes while the lightbox
   // stays open (no key prop on <FilePreview> in the parent).
-  const [imgSrc, setImgSrc] = useState(() => getImagePreviewUrl(file) || file.thumbnailUrl)
+  // Candidates in order: WebP preview, older PNG preview, inline thumbnail.
+  const candidates = [...getImagePreviewUrls(file), file.thumbnailUrl].filter(Boolean)
+  const [imgSrc, setImgSrc] = useState(() => candidates[0])
   useEffect(() => {
-    setImgSrc(getImagePreviewUrl(file) || file.thumbnailUrl)
+    setImgSrc([...getImagePreviewUrls(file), file.thumbnailUrl].filter(Boolean)[0])
   }, [file])
 
   return (
@@ -595,7 +597,8 @@ function FilePreview({ file, onClose }) {
           <img
             src={imgSrc}
             onError={() => {
-              if (imgSrc !== file.thumbnailUrl) setImgSrc(file.thumbnailUrl)
+              const next = candidates[candidates.indexOf(imgSrc) + 1]
+              if (next) setImgSrc(next)
             }}
             alt={file.name}
             className="w-full h-[80vh] object-contain"

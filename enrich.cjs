@@ -9,7 +9,7 @@
  * alır. Videonun KENDİSİ yüklenmez: panelde "Oynatmak için yükle" düğmesi
  * `upload_requested: true` yazar, bu worker o isteği önce işler. Yüklenen şey
  * orijinal (4K HEVC, 1-2 GB) değil, 720p H.264 "proxy" kopyadır
- * (`proxies/{id}.mp4`, ~20-50 MB, her tarayıcıda oynar). 2026 videoları için
+ * (`proxies/{id}.mp4`, ~12-30 MB, her tarayıcıda oynar). 2026 videoları için
  * proxy arka planda kendiliğinden üretilir (`needs_proxy: true` kuyruğu).
  *
  * Öncelik: `enrichTier` 1=CREATIVE/2026 … 4=2023 (yeni → eski), sonra tier'sız.
@@ -28,6 +28,7 @@ const { isVideoFile, extractVideoFrames } = require('./lib/videoFrames.cjs');
 
 const execFilePromise = promisify(execFile);
 const VIDEO_BUCKET = 'tk-archive-cd9d0-videos';
+const { uploadImagePreviewWebp, MEDIA_CACHE_CONTROL } = require('./lib/mediaStorage.cjs');
 const MOUNT = '/Volumes/TRIBAL';
 const CONCURRENCY = 3;
 const IDLE_SLEEP_MS = 30000;
@@ -139,12 +140,13 @@ async function enrichOne(doc) {
       update.enrichStatus = 'no_thumbnail';
     }
     if ((data.mimeType || '').startsWith('image/')) {
-      const objectName = `previews/${id}.png`;
+      // 1600px önizleme WebP olarak saklanır (PNG'nin ~3-5'te biri, bkz. lib/mediaStorage.cjs).
+      const objectName = `previews/${id}.webp`;
       try {
         const [exists] = await bucket.file(objectName).exists();
         if (!exists) {
           const big = await qlThumb(p, 1600, id);
-          if (big) await bucket.upload(big, { destination: objectName, metadata: { contentType: 'image/png' } });
+          if (big) await uploadImagePreviewWebp(bucket, id, big);
           cleanTmp(id, 1600);
         }
       } catch (e) {
@@ -166,14 +168,15 @@ async function makeProxy(srcPath, id) {
   const out = path.join(os.tmpdir(), `proxy-${id}.mp4`);
   const common = ['-hide_banner', '-loglevel', 'error', '-y'];
   const tail = ['-vf', PROXY_FILTER, '-pix_fmt', 'yuv420p', '-map', '0:v:0', '-map', '0:a:0?'];
-  const audio = ['-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', out];
+  const audio = ['-c:a', 'aac', '-b:a', '96k', '-movflags', '+faststart', out];
   const opts = { timeout: 45 * 60 * 1000, maxBuffer: 8 << 20 };
   try {
     // Donanım (VideoToolbox) — 4K HEVC için ~1.5x gerçek zaman
-    await execFilePromise('ffmpeg', [...common, '-hwaccel', 'videotoolbox', '-i', srcPath, ...tail, '-c:v', 'h264_videotoolbox', '-b:v', '3500k', ...audio], opts);
+    // 2000k (eskiden 3500k): 720p ekip önizlemesi için yeterli, izleme başına ~%40 daha az veri.
+    await execFilePromise('ffmpeg', [...common, '-hwaccel', 'videotoolbox', '-i', srcPath, ...tail, '-c:v', 'h264_videotoolbox', '-b:v', '2000k', ...audio], opts);
   } catch (e) {
     // Yazılım yedeği (donanım çözemeyen codec'ler)
-    await execFilePromise('ffmpeg', [...common, '-i', srcPath, ...tail, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '26', ...audio], opts);
+    await execFilePromise('ffmpeg', [...common, '-i', srcPath, ...tail, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '26', '-maxrate', '2000k', '-bufsize', '4000k', ...audio], opts);
   }
   return out;
 }
@@ -185,7 +188,7 @@ async function proxyOne(doc) {
   try {
     if (!fs.existsSync(d.path)) throw new Error('dosya sunucuda bulunamadı (paylaşım bağlı mı?)');
     tmp = await makeProxy(d.path, doc.id);
-    await bucket.upload(tmp, { destination: `proxies/${doc.id}.mp4`, metadata: { contentType: 'video/mp4', cacheControl: 'public, max-age=86400' } });
+    await bucket.upload(tmp, { destination: `proxies/${doc.id}.mp4`, metadata: { contentType: 'video/mp4', cacheControl: MEDIA_CACHE_CONTROL } });
     await doc.ref.update({
       videoProxy: true, videoUploaded: true, needs_proxy: FieldValue.delete(),
       upload_requested: FieldValue.delete(), uploadError: FieldValue.delete(), proxyError: FieldValue.delete(),
