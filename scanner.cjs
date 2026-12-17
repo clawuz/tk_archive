@@ -14,7 +14,7 @@ const { promisify } = require('util');
 const { extractAutoTags } = require('./lib/autoTags.cjs');
 const { isVideoFile, extractVideoFrames } = require('./lib/videoFrames.cjs');
 const { generateSearchTokens, aiSearchText } = require('./lib/searchTokens.cjs');
-const { uploadThumbnail, uploadFrames } = require('./lib/mediaStorage.cjs');
+const { uploadThumbnail, uploadFrames, uploadImagePreviewWebp } = require('./lib/mediaStorage.cjs');
 
 const execFilePromise = promisify(execFile);
 
@@ -57,7 +57,13 @@ const VIDEO_BUCKET = 'tk-archive-cd9d0-videos';
 // lib/mediaStorage.cjs.
 const mediaBucket = admin.storage().bucket(VIDEO_BUCKET);
 
+// The player no longer streams original files (1-2 GB per view of bucket
+// egress); it plays the 720p proxy that enrich.cjs makes. Uploading the
+// original is therefore off unless UPLOAD_ORIGINALS=1 is set explicitly.
+const UPLOAD_ORIGINALS = process.env.UPLOAD_ORIGINALS === '1';
+
 async function uploadVideoIfNeeded(fullPath, fileId, ext) {
+  if (!UPLOAD_ORIGINALS) return;
   const objectName = `${fileId}.${ext.toLowerCase()}`;
   const bucket = admin.storage().bucket(VIDEO_BUCKET);
   const object = bucket.file(objectName);
@@ -80,7 +86,7 @@ async function uploadVideoIfNeeded(fullPath, fileId, ext) {
 // field, with graceful fallback to the small thumbnail via onError for
 // any file this hasn't been generated for yet.
 async function uploadImagePreviewIfNeeded(fullPath, fileId) {
-  const objectName = `previews/${fileId}.png`;
+  const objectName = `previews/${fileId}.webp`;
   const bucket = admin.storage().bucket(VIDEO_BUCKET);
   const object = bucket.file(objectName);
   const [exists] = await object.exists();
@@ -92,10 +98,8 @@ async function uploadImagePreviewIfNeeded(fullPath, fileId) {
     await execFilePromise('qlmanage', ['-t', '-s', '1600', '-o', tmpDir, fullPath], { timeout: 20000 });
     const outputFiles = fs.readdirSync(tmpDir).filter((f) => f.endsWith('.png'));
     if (outputFiles.length === 0) return;
-    await bucket.upload(path.join(tmpDir, outputFiles[0]), {
-      destination: objectName,
-      metadata: { contentType: 'image/png' },
-    });
+    // qlmanage writes PNG; stored as WebP (see lib/mediaStorage.cjs).
+    await uploadImagePreviewWebp(bucket, fileId, path.join(tmpDir, outputFiles[0]));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
