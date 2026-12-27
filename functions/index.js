@@ -11,17 +11,6 @@
  *   getScanStatus       callable   — dashboard polls progress
  *   scanResults         callable   — dashboard downloads results
  *   startScanScheduled  https      — Cloud Scheduler starts the weekly scan
- *   tagNewFiles         callable   — Claude Vision tagging. No longer called by the app
- *                                    (the dashboard button now queues the file for the
- *                                    free local v2 worker instead — see
- *                                    damService.requestAutoTag); kept deployed for ad-hoc use
- *
- * NOT exported: onFileNeedsTagging (the automatic Claude Vision trigger on
- * needs_tagging). The Anthropic API credit ran out and the local v2 worker
- * (tk-ai-engine/sprint3/ai_worker.py) polls needs_tagging itself now. The
- * function is still defined in ./tagNewFiles (as a no-op) — re-export it
- * here only if going back to Claude.
- *
  *   requestAccess       callable   — self-serve account provisioning from the login
  *                                    page, before the caller has ever signed in
  *   adminCreateUser     callable   — admin panel: create/promote a user with a
@@ -52,7 +41,6 @@ const { getScanStatus } = require('./getScanStatus');
 const { scanResults } = require('./scanResults');
 const { startScanScheduled } = require('./startScanScheduled');
 const { download } = require('./download');
-const { tagNewFiles } = require('./tagNewFiles');
 const { requestAccess } = require('./requestAccess');
 const { adminCreateUser, adminDeleteUser } = require('./manageUsers');
 
@@ -62,7 +50,6 @@ module.exports = {
   scanResults,
   startScanScheduled,
   download,
-  tagNewFiles,
   requestAccess,
   adminCreateUser,
   adminDeleteUser,

@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import damService from '../../services/damService'
 import { XIcon, TagIcon } from '../icons'
+import useTagSearch from './useTagSearch'
 
 const SEARCH_DEBOUNCE_MS = 350
 
@@ -13,17 +14,10 @@ const SEARCH_DEBOUNCE_MS = 350
  * stay in sync without a second copy of "which tags are selected".
  */
 export default function SearchBar({ filters, onChange }) {
-  const [tags, setTags] = useState([])
   const [searchQuery, setSearchQuery] = useState(filters.query || '')
   const [showSuggestions, setShowSuggestions] = useState(false)
   const searchDebounceRef = useRef(null)
-
-  useEffect(() => {
-    damService
-      .getTags()
-      .then(setTags)
-      .catch((err) => console.error('Etiketler yüklenemedi:', err))
-  }, [])
+  const matchedTags = useTagSearch(searchQuery)
 
   useEffect(() => {
     return () => {
@@ -63,14 +57,8 @@ export default function SearchBar({ filters, onChange }) {
     setShowSuggestions(false)
   }
 
-  const trimmed = searchQuery.trim().toLowerCase()
-  const availableTags = tags.filter((tag) => !selectedTags.includes(tag.tagId))
-  // Typing narrows to matching tags; an empty, focused box shows the most-
-  // used tags instead — "önerilen etiketler" should be a discovery surface,
-  // not only appear after the user already knows what to type.
-  const tagSuggestions = trimmed
-    ? availableTags.filter((tag) => tag.displayName.toLowerCase().includes(trimmed)).slice(0, 8)
-    : availableTags.slice(0, 8)
+  // Açılışta etiket yüklenmez; öneriler yalnızca yazınca aranır.
+  const tagSuggestions = matchedTags.filter((tag) => !selectedTags.includes(tag.tagId)).slice(0, 8)
 
   return (
     <div className="relative">
@@ -118,7 +106,7 @@ export default function SearchBar({ filters, onChange }) {
       {showSuggestions && tagSuggestions.length > 0 && (
         <div className="absolute z-20 mt-2 w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-lg p-3">
           <p className="text-xs font-medium text-slate-400 dark:text-slate-500 uppercase tracking-wide mb-2 px-1">
-            {trimmed ? 'Eşleşen etiketler' : 'Önerilen etiketler'}
+            Eşleşen etiketler
           </p>
           <div className="flex flex-wrap gap-2">
             {tagSuggestions.map((tag) => (
