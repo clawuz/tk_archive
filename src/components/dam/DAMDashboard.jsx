@@ -25,6 +25,9 @@ import { FolderIcon, CloudIcon } from '../icons'
 // batch instead of a fresh round trip.
 const PAGE_SIZE = 60
 const FETCH_BATCH_SIZE = 100
+// Tek seferde (bir arama ya da bir "daha fazla ara" tıklaması) en çok bu kadar
+// dosya okunur. Az sonuç veren süzgeçler yoksa tüm arşivi (~195 bin) tarıyordu.
+const MAX_SCAN_PER_FETCH = 1000
 
 export default function DAMDashboard() {
   // Warm the detail-modal chunk once the first screen is idle so the first
@@ -47,6 +50,8 @@ export default function DAMDashboard() {
   const [pageIndex, setPageIndex] = useState(0)
   const [loading, setLoading] = useState(false)
   const [pageLoading, setPageLoading] = useState(false)
+  // Tarama sınıra takıldı, arşivde henüz bakılmamış dosya var
+  const [capped, setCapped] = useState(false)
   const [error, setError] = useState(null)
   // Archive-wide totals — independent of pagination/filters, see loadFileCounts.
   const [fileCounts, setFileCounts] = useState({ total: 0, local: 0, drive: 0 })
@@ -174,6 +179,7 @@ export default function DAMDashboard() {
     const myRequestId = ++requestIdRef.current
     setPageIndex(0)
     setLoading(true)
+    setCapped(false)
     try {
       const ids = view === 'favorites' ? getFavoriteIds() : getRecentlyViewedIds()
       const files = (await Promise.all(ids.map((id) => damService.getFile(id)))).filter(Boolean)
@@ -206,14 +212,17 @@ export default function DAMDashboard() {
     let acc = buffer
     let cursor = startCursor
     let exhausted = startExhausted
-    while (acc.length < minCount && !exhausted) {
-      const result = await damService.searchFiles(filters, cursor, batchSize)
+    let scanned = 0
+    while (acc.length < minCount && !exhausted && scanned < MAX_SCAN_PER_FETCH) {
+      const size = Math.min(batchSize, MAX_SCAN_PER_FETCH - scanned)
+      const result = await damService.searchFiles(filters, cursor, size)
       cursor = result.lastDoc
-      if (result.rawCount < batchSize) exhausted = true
+      scanned += result.rawCount
+      if (result.rawCount < size) exhausted = true
       if (result.rawCount === 0) break
       acc = [...acc, ...result.files]
     }
-    return { files: acc, cursor, exhausted }
+    return { files: acc, cursor, exhausted, capped: !exhausted && acc.length < minCount }
   }
 
   // Resets the pagination cursor/buffer and loads the first page (plus one
@@ -222,6 +231,7 @@ export default function DAMDashboard() {
     const myRequestId = ++requestIdRef.current
     setPageIndex(0)
     setLoading(true)
+    setCapped(false)
     try {
       // First paint needs just ONE page (+1 file to know a next page exists),
       // fetched in a small batch — every document carries its inline
@@ -236,7 +246,8 @@ export default function DAMDashboard() {
       setLoadedFiles(first.files)
       setError(null)
       setLoading(false)
-      if (!first.exhausted) fillBuffer(PAGE_SIZE * 2, myRequestId).catch((e) => console.error('Arka plan yüklemesi:', e)) // second page, in the background
+      setCapped(first.capped)
+      if (!first.exhausted && !first.capped) fillBuffer(PAGE_SIZE * 2, myRequestId).catch((e) => console.error('Arka plan yüklemesi:', e)) // second page, in the background
     } catch (err) {
       if (myRequestId !== requestIdRef.current) return
       setError(err.message || 'Dosyalar yüklenemedi')
@@ -271,12 +282,13 @@ export default function DAMDashboard() {
     const run = async () => {
       if (requestId !== requestIdRef.current) return
       if (loadedCountRef.current >= needed || rawExhaustedRef.current) return
-      const { files, cursor, exhausted } = await fetchUntil(
+      const { files, cursor, exhausted, capped } = await fetchUntil(
         needed - loadedCountRef.current, [], cursorRef.current, rawExhaustedRef.current)
       if (requestId !== requestIdRef.current) return
       cursorRef.current = cursor
       rawExhaustedRef.current = exhausted
       loadedCountRef.current += files.length
+      setCapped(capped)
       setLoadedFiles((prev) => [...prev, ...files])
     }
     const p = fetchChainRef.current.then(run, run)
@@ -288,6 +300,19 @@ export default function DAMDashboard() {
     const target = pageIndex + 1
     await ensurePage(target)
     setPageIndex(target)
+  }
+
+  // Kullanıcının isteğiyle bir sonraki MAX_SCAN_PER_FETCH dosyayı tarar
+  async function handleSearchMore() {
+    const requestId = requestIdRef.current
+    setPageLoading(true)
+    try {
+      await fillBuffer(loadedCountRef.current + PAGE_SIZE, requestId)
+    } catch (err) {
+      console.error('Arama sürdürülemedi:', err)
+    } finally {
+      if (requestId === requestIdRef.current) setPageLoading(false)
+    }
   }
 
   function handlePrevPage() {
@@ -401,7 +426,7 @@ export default function DAMDashboard() {
           {!loading && loadedFiles.length === 0 && (
             <div className="text-center py-12">
               <p className="text-slate-500 dark:text-slate-400">
-                Dosya bulunamadı
+                {capped ? 'Son taranan dosyalarda sonuç yok' : 'Dosya bulunamadı'}
               </p>
             </div>
           )}
@@ -419,6 +444,19 @@ export default function DAMDashboard() {
               onNextPage={handleNextPage}
               onPrevPage={handlePrevPage}
             />
+          )}
+
+          {!loading && capped && !hasNextPage && activeView === 'all' && (
+            <div className="text-center py-4">
+              <button
+                type="button"
+                onClick={handleSearchMore}
+                disabled={pageLoading}
+                className="px-4 py-2 text-sm font-medium rounded-lg bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50"
+              >
+                {pageLoading ? 'Aranıyor…' : 'Daha eski dosyalarda ara'}
+              </button>
+            </div>
           )}
         </div>
 
