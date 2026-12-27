@@ -8,7 +8,7 @@
  * on error, but looks blurry/undersized compared to a real preview.
  *
  * Doesn't touch Firestore at all — just fills in the deterministic
- * Storage object (previews/{fileId}.png) the frontend already knows how
+ * Storage object (previews/{fileId}.webp) the frontend already knows how
  * to find (getImagePreviewUrl in streamingService.ts), same as a normal
  * scan would for a newly-added file.
  *
@@ -33,9 +33,10 @@ admin.initializeApp({
 const db = admin.firestore();
 
 const VIDEO_BUCKET = 'tk-archive-cd9d0-videos'; // shared with scanner.cjs, previews/ prefix
+const { uploadImagePreviewWebp } = require('./lib/mediaStorage.cjs');
 
 async function uploadImagePreviewIfNeeded(fullPath, fileId) {
-  const objectName = `previews/${fileId}.png`;
+  const objectName = `previews/${fileId}.webp`;
   const bucket = admin.storage().bucket(VIDEO_BUCKET);
   const object = bucket.file(objectName);
   const [exists] = await object.exists();
@@ -47,11 +48,9 @@ async function uploadImagePreviewIfNeeded(fullPath, fileId) {
     await execFilePromise('qlmanage', ['-t', '-s', '1600', '-o', tmpDir, fullPath], { timeout: 20000 });
     const outputFiles = fs.readdirSync(tmpDir).filter((f) => f.endsWith('.png'));
     if (outputFiles.length === 0) return 'qlmanage-failed';
-    await bucket.upload(path.join(tmpDir, outputFiles[0]), {
-      destination: objectName,
-      metadata: { contentType: 'image/png' },
-    });
-    return 'uploaded';
+    // Stored as WebP, not the qlmanage PNG (see lib/mediaStorage.cjs).
+    const saved = await uploadImagePreviewWebp(bucket, fileId, path.join(tmpDir, outputFiles[0]));
+    return saved ? 'uploaded' : 'upload-failed';
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

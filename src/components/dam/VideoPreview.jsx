@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { canStream, getStreamUrl, getFileSize, isFileTooLarge } from '../../services/streamingService';
+import { canStream, getStreamUrl, getFileSize, needsProxy } from '../../services/streamingService';
 import { AlertTriangleIcon } from '../icons';
 import damService from '../../services/damService';
 import { frameSrc } from '../../utils/frameSrc';
@@ -43,19 +43,18 @@ export default function VideoPreview({ file }) {
     setUploadErr(null);
   }, [file?.fileId]);
 
-  const needsUpload =
-    !!file &&
-    file.source === 'local' &&
-    !file.driveFileId &&
-    file.mimeType?.startsWith('video/') &&
-    file.videoUploaded === false &&
-    !uploadDone;
+  // Any local video without a 720p proxy (or Drive preview) asks for one —
+  // the original file is never streamed (see needsProxy in streamingService).
+  // This now also covers older videos whose original sits in the bucket.
+  const needsUpload = !!file && needsProxy(file) && !uploadDone;
   const uploading = needsUpload && (uploadAsked || file.upload_requested === true);
 
   useEffect(() => {
     if (!needsUpload || !uploading) return;
     return damService.watchFile(file.fileId, (d) => {
-      if (d.videoUploaded) {
+      // Wait for the proxy itself: videoUploaded alone was also true for
+      // videos whose original (not a proxy) was uploaded by scanner.cjs.
+      if (d.videoProxy) {
         setUploadDone(true);
       } else if (!d.upload_requested && d.uploadError) {
         setUploadErr(d.uploadError);
@@ -85,6 +84,9 @@ export default function VideoPreview({ file }) {
 
   useEffect(() => {
     if (!file) return;
+    // The file prop is not refreshed when the proxy lands; once the watcher
+    // has seen videoProxy flip, stream from the proxy URL.
+    const current = uploadDone ? { ...file, videoProxy: true } : file;
 
     if (file.videoWidth && file.videoHeight) {
       setDriveAspectRatio(`${file.videoWidth} / ${file.videoHeight}`);
@@ -105,23 +107,12 @@ export default function VideoPreview({ file }) {
     }
 
     try {
-      if (!canStream(file)) {
+      if (!canStream(current)) {
         setCanPreview(false);
         return;
       }
 
-      // Drive's own viewer streams the file — our bandwidth is never in the
-      // loop, so the local size cap doesn't apply there. Gate on driveFileId
-      // (not file.source) since local files with a Drive-hosted preview
-      // (scannerLocalPreview.cjs) also stream from Drive and file.size still
-      // reflects the multi-GB original, not the small preview.
-      if (!file.driveFileId && !file.videoProxy && isFileTooLarge(file.size)) {
-        setError(`File too large (${getFileSize(file.size)}). Download to play locally.`);
-        setCanPreview(false);
-        return;
-      }
-
-      const url = getStreamUrl(file);
+      const url = getStreamUrl(current);
       setStreamUrl(url);
       setCanPreview(true);
       setError(null);
@@ -130,7 +121,7 @@ export default function VideoPreview({ file }) {
       setError('Unable to preview this video');
       console.error('VideoPreview error:', err);
     }
-  }, [file]);
+  }, [file, uploadDone]);
 
   if (needsUpload && !error) {
     const poster = frameSrc(file.videoPreviewFrames?.[0]);
@@ -278,6 +269,10 @@ export default function VideoPreview({ file }) {
         <video
           src={streamUrl}
           controls
+          // Nothing is downloaded until someone presses play: opening the
+          // detail panel alone used to fetch the start of the video.
+          preload="none"
+          poster={frameSrc(file.videoPreviewFrames?.[0]) || undefined}
           className="max-w-full bg-black mx-auto block"
           style={{ aspectRatio: localAspectRatio, maxHeight: '80vh' }}
           controlsList="nodownload"
