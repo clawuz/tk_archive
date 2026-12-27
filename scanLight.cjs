@@ -49,7 +49,7 @@ const MIME = {
   mpeg: 'video/mpeg', mpg: 'video/mpeg', m4v: 'video/x-m4v', mxf: 'application/mxf',
   jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp',
   tif: 'image/tiff', tiff: 'image/tiff', bmp: 'image/bmp', heic: 'image/heic', svg: 'image/svg+xml',
-  tga: 'image/x-tga', psd: 'image/vnd.adobe.photoshop', psb: 'image/vnd.adobe.photoshop',
+  tga: 'image/x-tga', nef: 'image/x-nikon-nef', psd: 'image/vnd.adobe.photoshop', psb: 'image/vnd.adobe.photoshop',
   ai: 'application/postscript', eps: 'application/postscript',
   pdf: 'application/pdf', doc: 'application/msword',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -64,6 +64,20 @@ const MIME = {
 // alınabilir; eklemek istenirse bu liste kullanılır).
 const SEQ = /[._-]?\d{3,}\.(tga|png|jpe?g|tiff?|exr|dpx|bmp)$/i;
 const SEQ_MIN = 20;
+// Kamera fotoğrafları da numaralıdır (DSC_0001.JPG, _MZN1251.JPG) ama kare dizisi DEĞİLDİR:
+// kamera adı taşıyan ya da yanında aynı adlı RAW'ı duran JPG'ler atlanmaz.
+const CAMERA_JPG = /^_?(DSC|DSCF|DSCN|MZN)_?\d+\.jpe?g$/i;
+const RAW_EXTS = ['.nef', '.arw', '.cr2', '.cr3', '.dng', '.raf', '.NEF', '.ARW', '.CR2', '.CR3', '.DNG', '.RAF'];
+function isSeqFile(full) {
+  const name = path.basename(full);
+  if (!SEQ.test(name)) return false;
+  if (CAMERA_JPG.test(name)) return false;
+  if (/\.jpe?g$/i.test(name)) {
+    const stem = full.slice(0, -path.extname(full).length);
+    if (RAW_EXTS.some((x) => fs.existsSync(stem + x))) return false;
+  }
+  return true;
+}
 
 function walk(root) {
   const out = [];
@@ -124,7 +138,7 @@ async function main() {
     let n = 0;
     const seqCount = new Map();
     for (const full of files) {
-      if (SEQ.test(path.basename(full))) seqCount.set(path.dirname(full), (seqCount.get(path.dirname(full)) || 0) + 1);
+      if (isSeqFile(full)) seqCount.set(path.dirname(full), (seqCount.get(path.dirname(full)) || 0) + 1);
     }
     const seqDirs = new Set([...seqCount].filter(([, c]) => c >= SEQ_MIN).map(([d]) => d));
     for (const [d, c] of seqCount) if (c >= SEQ_MIN) sequences[d] = c;
@@ -133,7 +147,7 @@ async function main() {
       if (only && !full.includes(only)) continue;
       const name = path.basename(full);
       if (JUNK.test(name)) { skippedJunk++; continue; }
-      if (seqDirs.has(path.dirname(full)) && SEQ.test(name)) {
+      if (seqDirs.has(path.dirname(full)) && isSeqFile(full)) {
         skippedSeq++;
         const sid = crypto.createHash('sha256').update(`local:${full}`).digest('hex').slice(0, 32);
         if (existing.has(sid)) toCheck.push(sid);
