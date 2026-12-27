@@ -535,7 +535,7 @@ export function watchWorkerStatus(
 
 /**
  * Keeps the `tags` collection's usageCount in sync with tags actually
- * present on files — getTags() (used by the tag filter and search
+ * present on files — searchTags() (tag filter and search
  * autocomplete) reads from this collection, not by scanning every file.
  * setDoc with merge upserts: a tag used for the first time gets its doc
  * created here, not just incremented.
@@ -803,20 +803,42 @@ export async function createChange(change: Omit<DAMChange, 'changeId'>): Promise
 // ============================================================================
 
 /**
- * Get all managed tags
+ * Etiket arama — ~18 bin etiketin tamamı asla indirilmez (eskiden her sayfa
+ * açılışı bir o kadar okuma ediyordu). Yalnızca yazılanla BAŞLAYAN en fazla
+ * 20 etiket okunur. Etiketler küçük harf ve tireli kayıtlı olduğundan yazılan
+ * metnin Türkçe karakterli ve karaktersiz halleri denenir.
  */
-export async function getTags(): Promise<DAMTag[]> {
-  try {
-    const q = query(
-      collection(db, TAGS_COLLECTION),
-      orderBy('usageCount', 'desc')
+const tagSearchCache = new Map<string, DAMTag[]>()
+
+export async function searchTags(text: string): Promise<DAMTag[]> {
+  const raw = text.trim()
+  if (raw.length < 2) return []
+  const slug = raw.toLocaleLowerCase('tr-TR').replace(/\s+/g, '-')
+  const ascii = slug.replace(/[çğıöşü]/g, (c) => 'cgiosu'['çğıöşü'.indexOf(c)])
+  const prefixes = [...new Set([slug, ascii, raw.toLowerCase().replace(/\s+/g, '-')])]
+  const key = prefixes.join('|')
+  const cached = tagSearchCache.get(key)
+  if (cached) return cached
+
+  const snaps = await Promise.all(
+    prefixes.map((p) =>
+      getDocs(
+        query(
+          collection(db, TAGS_COLLECTION),
+          where('tagId', '>=', p),
+          where('tagId', '<', p + '\uf8ff'),
+          limit(20)
+        )
+      )
     )
-    const snapshot = await getDocs(q)
-    return snapshot.docs.map((doc) => doc.data() as DAMTag)
-  } catch (error) {
-    console.error('Error getting tags:', error)
-    throw error
-  }
+  )
+  const found = new Map<string, DAMTag>()
+  snaps.forEach((s) => s.docs.forEach((d) => found.set(d.id, d.data() as DAMTag)))
+  const result = [...found.values()]
+    .filter((t) => t.usageCount > 0)
+    .sort((a, b) => b.usageCount - a.usageCount)
+  tagSearchCache.set(key, result)
+  return result
 }
 
 /**
@@ -868,7 +890,7 @@ export default {
   updateScan,
   getChangesByScan,
   createChange,
-  getTags,
+  searchTags,
   getGroups,
   createTag,
 }

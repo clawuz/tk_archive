@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import damService from '../../services/damService'
 import { XIcon, TagIcon, ScaleIcon, CalendarIcon, FileIcon, BarChartIcon, FilmIcon } from '../icons'
+import useTagSearch from './useTagSearch'
 
 const MEDIA_TYPE_LABELS = {
   video: 'Video',
@@ -11,7 +12,8 @@ const MEDIA_TYPE_LABELS = {
 }
 
 export default function SearchFilters({ filters, onChange }) {
-  const [tags, setTags] = useState([])
+  const [tagQuery, setTagQuery] = useState('')
+  const matchedTags = useTagSearch(tagQuery)
   const [groups, setGroups] = useState([])
   const [openGroups, setOpenGroups] = useState([])
   const [selectedSources, setSelectedSources] = useState(filters.sources || ['local', 'drive'])
@@ -37,9 +39,7 @@ export default function SearchFilters({ filters, onChange }) {
     custom: 'custom — Özel Anlaşma',
   }
 
-  // Load available tags
   useEffect(() => {
-    loadTags()
     damService.getGroups().then(setGroups).catch(() => {})
   }, [])
 
@@ -50,15 +50,6 @@ export default function SearchFilters({ filters, onChange }) {
       ? selectedGroups.filter((g) => g !== groupId)
       : [...selectedGroups, groupId]
     onChange({ groups: updated })
-  }
-
-  async function loadTags() {
-    try {
-      const tagList = await damService.getTags()
-      setTags(tagList)
-    } catch (err) {
-      console.error('Etiketler yüklenemedi:', err)
-    }
   }
 
   function handleSourceToggle(source) {
@@ -271,7 +262,7 @@ export default function SearchFilters({ filters, onChange }) {
                 key={tagId}
                 className="inline-flex items-center gap-1 pl-2.5 pr-1.5 py-1 text-xs bg-blue-50 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300 rounded-full"
               >
-                <TagIcon size={12} /> {tags.find((t) => t.tagId === tagId)?.displayName || tagId}
+                <TagIcon size={12} /> {tagId}
                 <button
                   type="button"
                   onClick={() => handleTagToggle(tagId)}
@@ -412,13 +403,19 @@ export default function SearchFilters({ filters, onChange }) {
         })()}
 
         {/* Tags Filter */}
-        {tags.length > 0 && (
-          <div>
+        <div>
             <label className="flex items-center gap-1.5 text-sm font-medium text-slate-900 dark:text-white mb-2">
               <TagIcon size={15} /> Etiketler
             </label>
+            <input
+              type="text"
+              value={tagQuery}
+              onChange={(e) => setTagQuery(e.target.value)}
+              placeholder="Etiket ara (en az 2 harf)"
+              className="w-full mb-2 px-2 py-1.5 bg-slate-50 dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
             <div className="space-y-2 max-h-40 overflow-y-auto">
-              {tags.map((tag) => (
+              {matchedTags.map((tag) => (
                 <label key={tag.tagId} className="flex items-center">
                   <input
                     type="checkbox"
@@ -435,8 +432,7 @@ export default function SearchFilters({ filters, onChange }) {
                 </label>
               ))}
             </div>
-          </div>
-        )}
+        </div>
 
         {/* Date Range Filter (month/year precision — day doesn't matter) */}
         <div>
