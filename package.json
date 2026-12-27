@@ -11,7 +11,8 @@
     "deploy": "firebase deploy",
     "scan": "node scanner.cjs",
     "scan:drive": "node scannerDrive.cjs",
-    "scan:local-preview": "node scannerLocalPreview.cjs"
+    "scan:local-preview": "node scannerLocalPreview.cjs",
+    "groups": "../tk-ai-engine/.venv/bin/python ../tk-ai-engine/sprint3/assign_groups.py"
   },
   "dependencies": {
     "d3-geo": "^3.1.1",

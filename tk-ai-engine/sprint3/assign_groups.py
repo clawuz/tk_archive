@@ -18,7 +18,15 @@ Kopya (isDuplicate) dosyalar da değerlendirilir; eşleşirse grup TEMSİLCİ do
 Usage:
   python assign_groups.py --seed        # varsayılan grup tanımlarını yaz (var olan kuralları ezmez)
   python assign_groups.py --reseed      # tanımları varsayılana sıfırla
-  python assign_groups.py [--dry-run] [--quiet]
+  python assign_groups.py --path "/Volumes/TRIBAL/THY/CREATIVE/2026/" [--dry-run] [--quiet]
+                                        # yalnızca bu klasörün altındaki dosyalar (önerilen)
+  python assign_groups.py --all [--dry-run] [--quiet]
+                                        # tüm arşiv (~195 bin dosya, ~200 bin Firestore okuması)
+
+Betik kendiliğinden ya da zamanlanmış çalışmaz; yalnızca elle başlatılır.
+`--path` ile çalışınca gruplar yalnızca EKLENİR (kuraldan çıkan dosyadan grup silinmez,
+klasör dışındaki kopyaların katkısı korunur) ve gruplardaki fileCount sayıları
+güncellenmez. Kural silme/daraltma sonrası temizlik ve sayılar için `--all`.
 """
 import re
 import sys
@@ -28,7 +36,12 @@ from pathlib import Path
 import firebase_admin
 from firebase_admin import credentials, firestore
 
-KEY = Path(__file__).resolve().parents[2] / "tk_archive/functions/config/serviceAccountKey.json"
+_HERE = Path(__file__).resolve()
+# Mac'te tk-ai-engine, tk_archive'ın kardeş klasörü; depodaki yedek kopya ise tk_archive/tk-ai-engine altında.
+KEY = next((k for k in (_HERE.parents[2] / "tk_archive/functions/config/serviceAccountKey.json",
+                        _HERE.parents[2] / "functions/config/serviceAccountKey.json") if k.exists()),
+           _HERE.parents[2] / "tk_archive/functions/config/serviceAccountKey.json")
+FIELDS = ["path", "tags", "isDuplicate", "duplicateOf", "groups", "ai.onScreenText", "ai.description"]
 TR = str.maketrans("çğıöşüâîûÇĞÖŞÜÂÎÛ", "cgiosuaiucgosuaiu")
 
 DEFAULT_GROUPS = [
@@ -157,6 +170,18 @@ def matches(c, fid, raw_path, npath, tags, text):
 
 def main():
     args = sys.argv[1:]
+    prefix = None
+    if "--path" in args:
+        i = args.index("--path")
+        if i + 1 >= len(args) or args[i + 1].startswith("--"):
+            sys.exit("--path için klasör yolu ver, ör. --path \"/Volumes/TRIBAL/THY/CREATIVE/2026/\"")
+        prefix = args[i + 1]
+    full = "--all" in args
+    seeding = "--seed" in args or "--reseed" in args
+    if not seeding and not prefix and not full:
+        sys.exit(__doc__)
+    if prefix and full:
+        sys.exit("--path ve --all birlikte kullanılmaz")
     dry = "--dry-run" in args
     quiet = "--quiet" in args
     log = (lambda *a: None) if quiet else print
@@ -183,16 +208,38 @@ def main():
     own, existing, is_dup, dup_of = {}, {}, {}, {}
     last = None
     total = 0
+    def read(d):
+        x = d.to_dict()
+        p = x.get("path") or ""
+        ai = x.get("ai") or {}
+        ost = ai.get("onScreenText")
+        ost = " ".join(ost) if isinstance(ost, list) else (ost or "")
+        text = norm_text(ost + " " + (ai.get("description") or ""))
+        tags = {norm(t) for t in (x.get("tags") or [])}
+        own[d.id] = {gid for gid, c in compiled.items() if matches(c, d.id, p, norm(p), tags, text)}
+        existing[d.id] = sorted(x.get("groups") or [])
+        is_dup[d.id] = bool(x.get("isDuplicate"))
+        if x.get("duplicateOf"):
+            dup_of[d.id] = x["duplicateOf"]
+
+    if prefix:
+        log(f"klasör: {prefix}")
     while True:
-        q = (db.collection("files")
-             .select(["path", "tags", "isDuplicate", "duplicateOf", "groups", "ai.onScreenText", "ai.description"])
-             .order_by("__name__").limit(3000))
+        if prefix:
+            q = (db.collection("files").where("path", ">=", prefix).where("path", "<", prefix + "\uf8ff")
+                 .order_by("path").select(FIELDS).limit(3000))
+        else:
+            q = db.collection("files").select(FIELDS).order_by("__name__").limit(3000)
         if last:
             q = q.start_after(last)
         snap = list(q.get())
         if not snap:
             break
         for d in snap:
+            if prefix:
+                total += 1
+                read(d)
+                continue
             x = d.to_dict()
             total += 1
             p = x.get("path") or ""
@@ -211,6 +258,16 @@ def main():
         last = snap[-1]
         log(f"  okundu {total}")
 
+    if prefix:
+        # klasördeki kopyaların temsilcisi klasör dışındaysa onu da oku (yalnızca bunları)
+        outside = sorted({rep for fid, rep in dup_of.items() if own.get(fid) and rep not in own})
+        refs = [db.collection("files").document(r) for r in outside]
+        for i in range(0, len(refs), 300):
+            for d in db.get_all(refs[i:i + 300], field_paths=FIELDS):
+                if d.exists:
+                    read(d)
+        log(f"klasör dışı temsilci: {len(outside)}")
+
     # kopyanın eşleşmesi temsilciye de yazılır
     final = {fid: set(h) for fid, h in own.items()}
     for fid, rep in dup_of.items():
@@ -225,6 +282,9 @@ def main():
     counts = {gid: 0 for gid in groups}
     changed = []
     for fid, h in final.items():
+        if prefix:
+            # klasör modu yalnızca ekler: klasör dışından gelen grup katkıları silinmesin
+            h |= set(existing[fid])
         new = sorted(h)
         if not is_dup[fid]:
             for gid in new:
@@ -246,8 +306,9 @@ def main():
             batch.commit()
             batch = db.batch()
     batch.commit()
-    for gid, c in counts.items():
-        gcol.document(gid).update({"fileCount": c, "countedAt": firestore.SERVER_TIMESTAMP})
+    if not prefix:  # sayılar yalnızca tüm arşiv taranınca doğru
+        for gid, c in counts.items():
+            gcol.document(gid).update({"fileCount": c, "countedAt": firestore.SERVER_TIMESTAMP})
     log("bitti:", n, "dosya güncellendi")
 
 
